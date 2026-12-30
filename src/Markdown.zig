@@ -28,8 +28,14 @@ pub const Marker = struct {
     delimiter: u8,
 };
 
+pub const Cell = struct {
+    columns: u16,
+    header: bool,
+    alignment: enum { auto, left, center, right },
+};
+
 pub const Block = struct {
-    pub const Kind = union(enum) { prose, heading: u8, code, rule };
+    pub const Kind = union(enum) { prose, heading: u8, code, rule, cell: Cell };
 
     kind: Kind,
     source: usize,
@@ -73,8 +79,13 @@ pub const Block = struct {
 pub fn init(allocator: Allocator, buffer: *const Buffer) !Markdown {
     const bytes = buffer.bytes();
     if (bytes.len == 0) return .{ .allocator = allocator };
-    const root = c.cmark_parse_document(bytes.ptr, bytes.len, c.CMARK_OPT_DEFAULT) orelse
-        return plain(allocator, bytes);
+    const parser = c.cmark_parser_new(c.CMARK_OPT_DEFAULT) orelse return plain(allocator, bytes);
+    defer c.cmark_parser_free(parser);
+    c.cmark_gfm_core_extensions_ensure_registered();
+    const tables = c.cmark_find_syntax_extension("table") orelse return plain(allocator, bytes);
+    if (c.cmark_parser_attach_syntax_extension(parser, tables) == 0) return plain(allocator, bytes);
+    c.cmark_parser_feed(parser, bytes.ptr, bytes.len);
+    const root = c.cmark_parser_finish(parser) orelse return plain(allocator, bytes);
     defer c.cmark_node_free(root);
     const iter = c.cmark_iter_new(root) orelse return plain(allocator, bytes);
     defer c.cmark_iter_free(iter);
@@ -86,6 +97,7 @@ pub fn init(allocator: Allocator, buffer: *const Buffer) !Markdown {
     var emphasis: usize = 0;
     var strong: usize = 0;
     var links: usize = 0;
+    var column: usize = 0;
     while (true) {
         const event = c.cmark_iter_next(iter);
         if (event == c.CMARK_EVENT_DONE) break;
@@ -147,7 +159,28 @@ pub fn init(allocator: Allocator, buffer: *const Buffer) !Markdown {
                     .link = links > 0,
                 });
             },
-            else => {},
+            // Extension node IDs are assigned at registration time. Each cell
+            // gets the same inline processing as prose and shares its row anchor.
+            else => if (enter and c.cmark_node_get_syntax_extension(node) == tables and
+                std.mem.eql(u8, std.mem.span(c.cmark_node_get_type_string(node)), "table_cell"))
+            {
+                const row = c.cmark_node_parent(node).?;
+                const table = c.cmark_node_parent(row).?;
+                if (c.cmark_node_previous(node) == null) column = 0;
+                const cell: Cell = .{
+                    .columns = c.cmark_gfm_extensions_get_table_columns(table),
+                    .header = c.cmark_gfm_extensions_get_table_row_is_header(row) != 0,
+                    .alignment = switch (c.cmark_gfm_extensions_get_table_alignments(table)[column]) {
+                        'l' => .left,
+                        'c' => .center,
+                        'r' => .right,
+                        else => .auto,
+                    },
+                };
+                const source = if (cell.header) headerStart(buffer, row) else lineStart(buffer, row);
+                try state.begin(&doc, .{ .cell = cell }, source);
+                column += 1;
+            },
         }
     }
     return doc;
@@ -190,7 +223,21 @@ fn last(self: *Markdown) *Block {
 }
 
 fn lineStart(buffer: *const Buffer, node: *c.cmark_node) usize {
-    return position(buffer, c.cmark_node_get_start_line(node), 0);
+    var line = c.cmark_node_get_start_line(node);
+    // If a table interrupts prose, cmark-gfm puts the paragraph's start
+    // on the table and leaves the preceding paragraph unpositioned.
+    if (line == 0) {
+        if (c.cmark_node_next(node)) |next| line = c.cmark_node_get_start_line(next);
+    }
+    return position(buffer, line, 0);
+}
+
+fn headerStart(buffer: *const Buffer, row: *c.cmark_node) usize {
+    const delimiter = if (c.cmark_node_next(row)) |body|
+        c.cmark_node_get_start_line(body) - 1
+    else
+        c.cmark_node_get_end_line(c.cmark_node_parent(row));
+    return position(buffer, delimiter - 1, 0);
 }
 
 // cmark uses one-based lines and byte columns in normalized input. Buffer
@@ -284,6 +331,78 @@ test "nested lists keep their own counters and quoted code keeps its lines" {
     try testing.expectEqualStrings("a\nb", blocks[3].text.items);
     try testing.expectEqual(std.mem.find(u8, note, "> b").?, blocks[3].sourceAt(2));
     try testing.expect(blocks[4].kind == .rule);
+}
+
+test "pipe tables keep alignment, inline markup and escaped pipes, and fit rows to the header" {
+    const note =
+        \\Name | Chord | More
+        \\:--- | :---: | ---:
+        \\**a\|b** | `x\|y` | [*read*][ref] | extra
+        \\short | here
+        \\
+        \\[ref]: https://example.invalid
+    ;
+    var buffer = try Buffer.init(testing.allocator, note);
+    defer buffer.deinit();
+    var doc = try init(testing.allocator, &buffer);
+    defer doc.deinit();
+    const cells = doc.blocks.items;
+    try testing.expectEqual(9, cells.len);
+    for (cells, 0..) |cell, i| {
+        try testing.expectEqual(i < 3, cell.kind.cell.header);
+        try testing.expectEqual(3, cell.kind.cell.columns);
+        try testing.expectEqual(buffer.lineStart(if (i < 3) 0 else i / 3 + 1), cell.source);
+    }
+    try testing.expectEqual(.left, cells[3].kind.cell.alignment);
+    try testing.expectEqual(.center, cells[4].kind.cell.alignment);
+    try testing.expectEqual(.right, cells[5].kind.cell.alignment);
+    try testing.expectEqualStrings("a|b", cells[3].text.items);
+    try testing.expect(cells[3].runs.items[0].style.bold);
+    try testing.expectEqualStrings("x|y", cells[4].text.items);
+    try testing.expect(cells[4].runs.items[0].style.mono);
+    try testing.expectEqualStrings("read", cells[5].text.items);
+    try testing.expectEqual(Style{ .link = true, .italic = true }, cells[5].runs.items[0].style);
+    try testing.expectEqualStrings("", cells[8].text.items);
+}
+
+test "a table interrupting prose keeps the true header and paragraph anchors" {
+    const note = "# Heading\r\n\r\nintro\r\nleft | right\n--- | ---\r1 | 2";
+    var buffer = try Buffer.init(testing.allocator, note);
+    defer buffer.deinit();
+    var doc = try init(testing.allocator, &buffer);
+    defer doc.deinit();
+    const blocks = doc.blocks.items;
+    try testing.expectEqual(buffer.lineStart(2), blocks[1].source);
+    try testing.expectEqual(buffer.lineStart(3), blocks[2].source);
+    try testing.expectEqual(buffer.lineStart(5), blocks[4].source);
+}
+
+test "pipes in code, malformed tables and other GitHub syntax retain their CommonMark meaning" {
+    const note =
+        \\```
+        \\a | b
+        \\--- | ---
+        \\```
+        \\
+        \\    c | d
+        \\    --- | ---
+        \\
+        \\a | b
+        \\| --- | --- | --- |
+        \\
+        \\- [x] ~~done~~ www.example.org
+    ;
+    var buffer = try Buffer.init(testing.allocator, note);
+    defer buffer.deinit();
+    var doc = try init(testing.allocator, &buffer);
+    defer doc.deinit();
+    const blocks = doc.blocks.items;
+    try testing.expectEqual(4, blocks.len);
+    try testing.expectEqualStrings("a | b\n--- | ---", blocks[0].text.items);
+    try testing.expectEqualStrings("c | d\n--- | ---", blocks[1].text.items);
+    try testing.expectEqualStrings("a | b | --- | --- | --- |", blocks[2].text.items);
+    try testing.expectEqualStrings("[x] ~~done~~ www.example.org", blocks[3].text.items);
+    for (blocks[3].runs.items) |run| try testing.expect(!run.style.link);
 }
 
 test "parser fallback keeps markup inert and renders past embedded NUL" {
