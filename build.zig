@@ -15,7 +15,7 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
     });
     // GTK's transitive pkg-config flags can include CPU options unknown to Zig.
-    for ([_][]const u8{ "gtk4", "pangocairo", "libcmark" }) |lib|
+    for ([_][]const u8{ "gtk4", "pangocairo", "libcmark-gfm" }) |lib|
         native.linkSystemLibrary(lib, .{ .use_pkg_config = .yes });
 
     const app = b.createModule(.{

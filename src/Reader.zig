@@ -259,6 +259,7 @@ fn layoutText(context: *c.PangoContext, block: *const Markdown.Block) !*c.PangoL
     const result = switch (block.kind) {
         .heading => |level| try layout(context, text, "Serif", sizes[level - 1], c.PANGO_WEIGHT_BOLD),
         .code => return layout(context, text, "Monospace", 16, c.PANGO_WEIGHT_NORMAL),
+        .cell => |cell| try layout(context, text, "Sans", 17, if (cell.header) c.PANGO_WEIGHT_BOLD else c.PANGO_WEIGHT_NORMAL),
         .prose, .rule => try layout(context, text, "Sans", 19, c.PANGO_WEIGHT_NORMAL),
     };
     errdefer c.g_object_unref(result);

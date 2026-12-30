@@ -56,9 +56,9 @@ just lint
 ```
 
 Without Nix, install Zig **0.17.x**, pkg-config, and development files for
-GTK 4.12 or newer, Pango/Cairo, [cmark](https://github.com/commonmark/cmark)
-and [utf8proc](https://github.com/JuliaStrings/utf8proc). Run `zig build` and
-`zig build test`. The binary is `zig-out/bin/paperi`.
+GTK 4.12 or newer, Pango/Cairo, [cmark-gfm](https://github.com/github/cmark-gfm)
+(core and extensions) and [utf8proc](https://github.com/JuliaStrings/utf8proc).
+Run `zig build` and `zig build test`. The binary is `zig-out/bin/paperi`.
 
 The flake targets `x86_64-linux` and `aarch64-linux`. `nix build` produces
 `result/bin/paperi`. `nix flake check` also drives the installed GTK window
@@ -94,10 +94,12 @@ Reduce that sequence to a regression test before fixing the bug.
   Pango and Cairo for text layout and drawing. Wrapping never inserts line
   breaks into the file.
 
-View uses [CommonMark](https://spec.commonmark.org/0.31.2/) without GitHub
-extensions. Links and HTML are inert. Images are represented by their
-descriptions, without fetching resources. Saving always writes the editor's
-UTF-8 bytes directly, preserving untouched line endings and Markdown syntax.
+View uses [CommonMark](https://spec.commonmark.org/) with
+[pipe tables](https://github.github.com/gfm/#tables-extension-) as its only
+GitHub extension. Cells wrap as you resize the window and respect column
+alignment. Links and HTML are inert. Images are represented by their descriptions,
+without fetching resources. Saving always writes the editor's UTF-8 bytes
+directly, preserving untouched line endings and Markdown syntax.
 
 ## The name
 

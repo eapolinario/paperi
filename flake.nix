@@ -19,7 +19,7 @@
             };
 
             nativeBuildInputs = [ pkgs.zig_0_17 pkgs.pkg-config pkgs.wrapGAppsHook4 ];
-            buildInputs = [ pkgs.utf8proc pkgs.gtk4 pkgs.pango pkgs.cairo pkgs.cmark ];
+            buildInputs = [ pkgs.utf8proc pkgs.gtk4 pkgs.pango pkgs.cairo pkgs.cmark-gfm ];
 
             # The Zig setup hook sets the global cache and runs build, test and install.
             postConfigure = ''
