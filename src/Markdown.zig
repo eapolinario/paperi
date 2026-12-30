@@ -212,7 +212,10 @@ fn literalLines(self: *Markdown, buffer: *const Buffer, node: *c.cmark_node) !vo
     var line: usize = @intCast(c.cmark_node_get_start_line(node));
     const start = position(buffer, @intCast(line), c.cmark_node_get_start_column(node) - 1);
     const source = buffer.bytes()[start..];
-    if (std.mem.startsWith(u8, source, "```") or std.mem.startsWith(u8, source, "~~~")) line += 1;
+    // Indented code can itself start with a fence. Only skip an opener
+    // when the node spans an extra source line beyond its literal text.
+    const marker = std.mem.startsWith(u8, source, "```") or std.mem.startsWith(u8, source, "~~~");
+    if (marker and line + std.mem.countScalar(u8, rest, '\n') < c.cmark_node_get_end_line(node)) line += 1;
     while (rest.len > 0) : (line += 1) {
         const n = if (std.mem.findScalar(u8, rest, '\n')) |i| i + 1 else rest.len;
         const from = buffer.lineStart(line - 1) orelse buffer.bytes().len;

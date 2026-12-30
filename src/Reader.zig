@@ -376,3 +376,92 @@ test "draw paints the visible passage without touching the rest of the surface" 
     try testing.expect(!std.mem.allEqual(u8, data[start..end], 0));
     try testing.expect(std.mem.allEqual(u8, data[end..], 0));
 }
+
+test "generated CommonMark preserves source, ordered runs and stable grapheme anchors after reflow" {
+    try @import("properties.zig").check(128, documentCase);
+}
+
+fn documentCase(random: std.Random) !void {
+    const prefixes = [_][]const u8{ "", "# ", "### ", "- ", "42) ", "> ", "> - ", "- > ", "    ", "```", "    ~~~", "---", "<div>" };
+    const fragments = [_][]const u8{ "a", " ação ", "東京", "e\u{301}", "\u{308}", "🇧🇷", "👩🏽‍💻", "שלום", "عربي", "\x00", "\t", "\u{2028}" } ++
+        [_][]const u8{ "**", "_", "`", "[", "![", "](url)", "[x](y)", "<b>", "&amp;", "\\*", "  ", " *a* ", "**`b`**", "==" };
+    const endings = [_][]const u8{ "\r", "\n", "\r\n" };
+    var input: std.ArrayList(u8) = .empty;
+    defer input.deinit(testing.allocator);
+    const count = random.uintLessThan(usize, 14);
+    for (0..count) |i| {
+        for (0..random.uintLessThan(usize, 4)) |_|
+            try input.appendSlice(testing.allocator, if (random.boolean()) "> " else "- ");
+        try input.appendSlice(testing.allocator, prefixes[random.uintLessThan(usize, prefixes.len)]);
+        for (0..random.uintLessThan(usize, 10)) |_|
+            try input.appendSlice(testing.allocator, fragments[random.uintLessThan(usize, fragments.len)]);
+        if (i + 1 < count or random.boolean())
+            try input.appendSlice(testing.allocator, endings[random.uintLessThan(usize, endings.len)]);
+    }
+    const source = input.items;
+    var editor = try Editor.init(testing.allocator, source);
+    defer editor.deinit();
+    try editor.select(source.len, 0);
+    const context = try testContext();
+    defer c.g_object_unref(context);
+    const width = if (random.boolean()) random.intRangeAtMost(c_int, 0, 100) else random.intRangeAtMost(c_int, 101, 850);
+    var fresh: Reader = .{};
+    defer fresh.deinit();
+    var resized: Reader = .{};
+    defer resized.deinit();
+    try fresh.update(testing.allocator, context, &editor, width);
+    try resized.update(testing.allocator, context, &editor, width + 200);
+    try resized.update(testing.allocator, context, &editor, width);
+    try testing.expectEqualStrings(source, editor.bytes());
+    try testing.expectEqual(Editor.Selection{ .anchor = source.len, .cursor = 0 }, editor.selection);
+    try testing.expectEqual(0, editor.revision);
+
+    const blocks = fresh.document.?.blocks.items;
+    const other = resized.document.?.blocks.items;
+    try testing.expectEqual(blocks.len, other.len);
+    var source_end: usize = 0;
+    for (blocks, other, 0..) |block, copy, i| {
+        try testing.expectEqual(block.kind, copy.kind);
+        try testing.expectEqualStrings(block.text.items, copy.text.items);
+        const laid_out = c.pango_layout_get_text(fresh.page.?.blocks.items[i].text);
+        try testing.expectEqualStrings(block.text.items, std.mem.span(laid_out));
+        try testing.expectEqual(block.runs.items.len, copy.runs.items.len);
+        var end: usize = 0;
+        for (block.runs.items, copy.runs.items) |run, again| {
+            try testing.expectEqual(run, again);
+            try testing.expectEqual(end, run.start);
+            try testing.expect(run.start < run.end and run.end <= block.text.items.len);
+            try testing.expect(std.unicode.utf8ValidateSlice(block.text.items[run.start..run.end]));
+            try testing.expect(source_end <= run.source_start and run.source_start <= run.source_end);
+            try testing.expect(run.source_end <= source.len);
+            try testing.expect(std.unicode.utf8ValidateSlice(source[run.source_start..run.source_end]));
+            end = run.end;
+            source_end = run.source_end;
+        }
+        try testing.expectEqual(block.text.items.len, end);
+    }
+
+    try testing.expectEqual(fresh.height(), resized.height());
+    const lines = fresh.page.?.lines.items;
+    try testing.expectEqual(lines.len, resized.page.?.lines.items.len);
+    var last_y: f64 = -1;
+    var last_source: usize = 0;
+    for (lines, resized.page.?.lines.items) |line, copy| {
+        try testing.expectEqual(line.top, copy.top);
+        try testing.expectEqual(line.x, copy.x);
+        try testing.expectEqual(line.source, copy.source);
+        try testing.expect(line.top > last_y and line.top < fresh.height());
+        try testing.expect(line.source >= last_source and line.source <= source.len);
+        try testing.expect(@import("grapheme.zig").isBoundary(source, line.source));
+        try testing.expectEqual(line.source, fresh.anchorAt(line.top));
+        try testing.expectEqual(line.source, fresh.anchorAt(fresh.yAt(line.source)));
+        last_y = line.top;
+        last_source = line.source;
+    }
+    last_y = 0;
+    for (0..source.len + 1) |offset| {
+        const y = fresh.yAt(offset);
+        try testing.expect(y >= last_y and y <= fresh.height());
+        last_y = y;
+    }
+}
