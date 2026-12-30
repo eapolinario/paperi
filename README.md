@@ -49,6 +49,7 @@ just                 # list recipes
 just build
 just test
 zig build test --seed=1845  # replay the Nix check's generated cases
+just run "my notes.md"     # open an existing file
 just run --help
 just fmt
 just lint

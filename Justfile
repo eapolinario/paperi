@@ -9,9 +9,10 @@ build:
 test:
     zig build test
 
+# Open an existing file in Paperi.
 [positional-arguments]
-run *args:
-    zig build run -- "$@"
+run filepath:
+    zig build run -- "$1"
 
 fmt:
     zig fmt build.zig build.zig.zon src
