@@ -1,4 +1,4 @@
-//! Read-only CommonMark column. All coordinates are in document pixels.
+//! Read-only Markdown column. All coordinates are in document pixels.
 const std = @import("std");
 const c = @import("native");
 const Editor = @import("Editor.zig");
@@ -66,20 +66,27 @@ pub fn draw(self: *const Reader, cr: *c.cairo_t, top: f64, bottom: f64) void {
             current = line.block;
             const block = &self.document.?.blocks.items[line.block];
             page.blocks.items[line.block].paint(cr, block, pixels(page.width));
+            if (block.kind == .cell) {
+                const row = page.blocks.items[line.block..][0..block.kind.cell.columns];
+                for (row) |cell| cell.paintCell(cr);
+            }
         }
-        c.cairo_move_to(cr, line.x, line.baseline);
-        c.pango_cairo_show_layout_line(cr, line.text);
+        if (line.text) |text| {
+            c.cairo_move_to(cr, line.x, line.baseline);
+            c.pango_cairo_show_layout_line(cr, text);
+        }
     }
 }
 
 const Line = struct {
-    // Borrowed from the block's immutable PangoLayout.
-    text: *c.PangoLayoutLine,
+    // Borrowed from the block's immutable layout. Table lines only anchor
+    // the row; its cells paint their own layouts once per visible row.
+    text: ?*c.PangoLayoutLine = null,
     block: usize,
     source: usize,
     top: f64,
-    x: f64,
-    baseline: f64,
+    x: f64 = 0,
+    baseline: f64 = 0,
 
     fn beforeY(y: f64, line: Line) bool {
         return line.top <= y;
@@ -108,14 +115,27 @@ const Page = struct {
         };
         errdefer page.deinit();
         var anchors: Anchors = .{ .iter = .{ .bytes = source, .i = 0 } };
-        try page.blocks.ensureTotalCapacity(allocator, doc.blocks.items.len);
-        for (doc.blocks.items, 0..) |*block, i| {
-            if (i > 0) page.total += gap(&doc.blocks.items[i - 1], block);
-            page.blocks.appendAssumeCapacity(.{
-                .text = try layoutText(context, block),
-                .top = page.total,
-            });
-            try page.wrap(&page.blocks.items[i], block, &anchors);
+        const blocks = doc.blocks.items;
+        try page.blocks.ensureTotalCapacity(allocator, blocks.len);
+        var i: usize = 0;
+        while (i < blocks.len) {
+            if (i > 0) page.total += gap(&blocks[i - 1], &blocks[i]);
+            var end = i + 1;
+            if (blocks[i].kind == .cell) {
+                // cmark pads short rows and truncates long ones to the header.
+                const columns = blocks[i].kind.cell.columns;
+                end = i + columns;
+                while (end < blocks.len and blocks[end].kind == .cell and !blocks[end].kind.cell.header)
+                    end += columns;
+            }
+            for (blocks[i..end]) |*block| {
+                page.blocks.appendAssumeCapacity(.{
+                    .text = try layoutText(context, block),
+                    .top = page.total,
+                });
+            }
+            try page.wrap(i, blocks[i..end], &anchors);
+            i = end;
         }
         return page;
     }
@@ -133,7 +153,9 @@ const Page = struct {
         return std.sort.partitionPoint(Line, self.lines.items, y, Line.beforeY) -| 1;
     }
 
-    fn wrap(self: *Page, box: *Box, block: *const Markdown.Block, anchors: *Anchors) !void {
+    fn wrap(self: *Page, start: usize, blocks: []const Markdown.Block, anchors: *Anchors) !void {
+        const block = &blocks[0];
+        const box = &self.blocks.items[start];
         var marker_width: c_int = 0;
         if (block.marker) |marker| {
             var buffer: [32]u8 = undefined;
@@ -149,11 +171,12 @@ const Page = struct {
         const quote: c_int = @intCast(@min(block.quotes * 22, @divTrunc(self.width, 3)));
         const list: c_int = @intCast(@min(block.lists * 32, self.width));
         const indent = @min(@divTrunc(self.width, 2), quote + @max(list, if (marker_width > 0) marker_width + 10 else 0));
-        const pad = if (block.kind == .code) @min(15, @divTrunc(self.width - indent, 5)) else 0;
-        const available = self.width - indent - 2 * pad;
         box.x = pixels(indent);
         box.quote = pixels(quote);
         box.marker_x = box.x - pixels(marker_width) - 10;
+        if (block.kind == .cell) return self.wrapTable(start, blocks, indent, anchors);
+        const pad = if (block.kind == .code) @min(15, @divTrunc(self.width - indent, 5)) else 0;
+        const available = self.width - indent - 2 * pad;
         c.pango_layout_set_width(box.text, available * c.PANGO_SCALE);
         c.pango_layout_set_wrap(box.text, c.PANGO_WRAP_WORD_CHAR);
         const iter = c.pango_layout_get_iter(box.text) orelse return error.OutOfMemory;
@@ -168,11 +191,10 @@ const Page = struct {
             c.pango_layout_line_get_pixel_extents(text, null, &rect);
             const rtl = c.pango_layout_line_get_resolved_direction(text) == c.PANGO_DIRECTION_RTL;
             const baseline = self.total - pixels(rect.y);
-            if (first and box.marker != null)
-                box.marker_y = baseline - pixels(c.pango_layout_get_baseline(box.marker)) / c.PANGO_SCALE;
+            if (first) box.placeMarker(baseline);
             try self.lines.append(self.allocator, .{
                 .text = text,
-                .block = self.blocks.items.len - 1,
+                .block = start,
                 .source = anchors.floor(block.sourceAt(index)),
                 .top = if (first) box.top else self.total,
                 .x = pixels(indent + pad + if (rtl) @max(0, available - rect.width) else 0),
@@ -185,7 +207,83 @@ const Page = struct {
         self.total += pixels(pad);
         box.bottom = self.total;
     }
+
+    fn wrapTable(self: *Page, start: usize, blocks: []const Markdown.Block, indent: c_int, anchors: *Anchors) !void {
+        const columns = blocks[0].kind.cell.columns;
+        const boxes = self.blocks.items[start..][0..blocks.len];
+        sizeColumns(boxes, columns, self.width - indent);
+        var i: usize = 0;
+        while (i < blocks.len) : (i += columns) {
+            const row = boxes[i..][0..columns];
+            row[0].quote = boxes[0].quote;
+            var x = indent;
+            var row_height: c_int = 0;
+            var tallest: usize = 0;
+            for (row, 0..) |*box, j| {
+                box.x = pixels(x);
+                box.top = self.total;
+                box.cell_width = boxes[j].cell_width;
+                x += box.cell_width;
+                const h = box.wrapCell(blocks[i + j].kind.cell);
+                if (h > row_height) {
+                    row_height = h;
+                    tallest = j;
+                }
+            }
+            row[0].placeMarker(self.total + row_pad + pixels(c.pango_layout_get_baseline(row[0].text)) / c.PANGO_SCALE);
+            try self.lines.append(self.allocator, .{
+                .block = start + i,
+                .source = anchors.floor(blocks[i].source),
+                .top = self.total,
+            });
+
+            // Independent columns can wrap in different orders. Follow a
+            // single cell down the row to keep both anchor searches monotone.
+            const iter = c.pango_layout_get_iter(row[tallest].text) orelse return error.OutOfMemory;
+            defer c.pango_layout_iter_free(iter);
+            while (c.pango_layout_iter_next_line(iter) != 0) {
+                const line = c.pango_layout_iter_get_line_readonly(iter).?;
+                const index: usize = @intCast(c.pango_layout_line_get_start_index(line));
+                const source = anchors.floor(blocks[i + tallest].sourceAt(index));
+                if (source == self.lines.getLast().source) continue;
+                var y: c_int = 0;
+                c.pango_layout_iter_get_line_yrange(iter, &y, null);
+                try self.lines.append(self.allocator, .{
+                    .block = start + i,
+                    .source = source,
+                    .top = self.total + row_pad + pixels(y) / c.PANGO_SCALE,
+                });
+            }
+            self.total += 2 * row_pad + pixels(@max(1, row_height));
+            for (row) |*box| box.bottom = self.total;
+        }
+    }
 };
+
+const row_pad = 9;
+const column_pad = 12;
+
+// Keep a readable minimum when possible, then distribute remaining pixels
+// according to each column's widest unwrapped cell. Reuse the header as scratch.
+fn sizeColumns(boxes: []Box, columns: u16, available: c_int) void {
+    const header = boxes[0..columns];
+    const minimum: c_int = @min(84, @divTrunc(available, columns));
+    for (boxes, 0..) |box, i| {
+        var width: c_int = 0;
+        c.pango_layout_get_pixel_size(box.text, &width, null);
+        const weight = &header[i % columns].cell_width;
+        weight.* = @max(weight.*, std.math.clamp(width, 0, available) + 2 * column_pad);
+    }
+    var total: i64 = 0;
+    for (header) |box| total += box.cell_width;
+    var extra = available - minimum * columns;
+    for (header) |*box| {
+        const share: c_int = @intCast(@divTrunc(@as(i64, extra) * box.cell_width, total));
+        total -= box.cell_width;
+        extra -= share;
+        box.cell_width = minimum + share;
+    }
+}
 
 const Box = struct {
     text: *c.PangoLayout,
@@ -196,6 +294,41 @@ const Box = struct {
     bottom: f64 = 0,
     x: f64 = 0,
     quote: f64 = 0,
+    cell_width: c_int = 0,
+
+    fn placeMarker(self: *Box, baseline: f64) void {
+        if (self.marker) |marker| self.marker_y = baseline - pixels(c.pango_layout_get_baseline(marker)) / c.PANGO_SCALE;
+    }
+
+    fn inset(self: Box) c_int {
+        return @min(column_pad, @divTrunc(self.cell_width, 6));
+    }
+
+    fn wrapCell(self: Box, cell: Markdown.Cell) c_int {
+        const available = @max(1, self.cell_width - 2 * self.inset());
+        c.pango_layout_set_width(self.text, available * c.PANGO_SCALE);
+        c.pango_layout_set_wrap(self.text, c.PANGO_WRAP_WORD_CHAR);
+        c.pango_layout_set_spacing(self.text, 4 * c.PANGO_SCALE);
+        c.pango_layout_set_auto_dir(self.text, @intFromBool(cell.alignment == .auto));
+        c.pango_layout_set_alignment(self.text, switch (cell.alignment) {
+            .auto, .left => c.PANGO_ALIGN_LEFT,
+            .center => c.PANGO_ALIGN_CENTER,
+            .right => c.PANGO_ALIGN_RIGHT,
+        });
+        var h: c_int = 0;
+        c.pango_layout_get_pixel_size(self.text, null, &h);
+        return h;
+    }
+
+    fn paintCell(self: Box, cr: *c.cairo_t) void {
+        c.cairo_save(cr);
+        defer c.cairo_restore(cr);
+        // A single grapheme may still exceed a very narrow column.
+        c.cairo_rectangle(cr, self.x, self.top, pixels(self.cell_width), self.bottom - self.top);
+        c.cairo_clip(cr);
+        c.cairo_move_to(cr, self.x + pixels(self.inset()), self.top + row_pad);
+        c.pango_cairo_show_layout(cr, self.text);
+    }
 
     fn paint(self: Box, cr: *c.cairo_t, block: *const Markdown.Block, width: f64) void {
         const h = self.bottom - self.top;
@@ -206,6 +339,17 @@ const Box = struct {
         } else if (block.kind == .rule) {
             c.cairo_set_source_rgb(cr, 0.30, 0.28, 0.24);
             c.cairo_rectangle(cr, self.x, @floor(self.top + h / 2), width - self.x, 1);
+            c.cairo_fill(cr);
+        } else if (block.kind == .cell) {
+            if (block.kind.cell.header) {
+                c.cairo_set_source_rgb(cr, 0.10, 0.09, 0.075);
+                c.cairo_rectangle(cr, self.x, self.top, width - self.x, h);
+                c.cairo_fill(cr);
+                c.cairo_set_source_rgb(cr, 0.42, 0.37, 0.29);
+            } else {
+                c.cairo_set_source_rgb(cr, 0.18, 0.17, 0.15);
+            }
+            c.cairo_rectangle(cr, self.x, self.bottom - 1, width - self.x, 1);
             c.cairo_fill(cr);
         }
         if (self.quote > 0) {
@@ -337,11 +481,17 @@ test "README shortcuts render as separate rows without pipe or delimiter syntax"
     defer editor.deinit();
     var view: Reader = .{};
     defer view.deinit();
-    try view.update(testing.allocator, context, &editor, 720);
+    try view.update(testing.allocator, context, &editor, 700);
     for (view.document.?.blocks.items) |block| {
         try testing.expectEqual(null, std.mem.findScalar(u8, block.text.items, '|'));
         try testing.expectEqual(null, std.mem.find(u8, block.text.items, "---"));
     }
+    const header = view.page.?.blocks.items[0..2];
+    try testing.expectEqual(header[0].top, header[1].top);
+    try testing.expect(header[0].x < header[1].x);
+    const wide = view.height();
+    try view.update(testing.allocator, context, &editor, 320);
+    try testing.expect(view.height() > wide);
     var previous = view.yAt(0);
     for (2..editor.buffer.lineCount()) |i| {
         const start = editor.buffer.lineStart(i).?;
@@ -350,7 +500,47 @@ test "README shortcuts render as separate rows without pipe or delimiter syntax"
         try testing.expectEqual(start, view.anchorAt(y));
         previous = y;
     }
+    const scroll = editor.buffer.lineStart(3).?;
+    const move = editor.buffer.lineStart(4).?;
+    const anchor = view.anchorAt(view.yAt(move) - 1);
+    try testing.expect(anchor > scroll and anchor < move);
+    try view.update(testing.allocator, context, &editor, 700);
+    try testing.expect(view.yAt(anchor) >= view.yAt(scroll) and view.yAt(anchor) < view.yAt(move));
     try testing.expectEqualStrings(source, editor.bytes());
+}
+
+test "View paints body text on the left, center and right of its columns" {
+    const context = try testContext();
+    defer c.g_object_unref(context);
+    var editor = try Editor.init(testing.allocator, "A | B | C\n:--- | :---: | ---:\nX | X | X");
+    defer editor.deinit();
+    var view: Reader = .{};
+    defer view.deinit();
+    try view.update(testing.allocator, context, &editor, 600);
+    const row = view.page.?.blocks.items[3..6];
+    const surface = c.cairo_image_surface_create(c.CAIRO_FORMAT_A8, 600, @intFromFloat(view.height())).?;
+    defer c.cairo_surface_destroy(surface);
+    const cr = c.cairo_create(surface).?;
+    defer c.cairo_destroy(cr);
+    view.draw(cr, row[0].top, row[0].bottom - 1);
+    c.cairo_surface_flush(surface);
+    const stride: usize = @intCast(c.cairo_image_surface_get_stride(surface));
+    const data = c.cairo_image_surface_get_data(surface);
+    for (row, 0..) |cell, alignment| {
+        const left: usize = @intFromFloat(cell.x);
+        const w: usize = @intCast(cell.cell_width);
+        const top: usize = @intFromFloat(cell.top);
+        const bottom: usize = @intFromFloat(cell.bottom - 1);
+        var ink = false;
+        for (top..bottom) |y| {
+            for (0..w) |x| {
+                if (data[y * stride + left + x] == 0) continue;
+                try testing.expectEqual(alignment, 3 * x / w);
+                ink = true;
+            }
+        }
+        try testing.expect(ink);
+    }
 }
 
 test "scrolling reuses layouts, resizing reflows long words and undo refreshes text" {
@@ -416,6 +606,30 @@ test "generated CommonMark preserves source, ordered runs and stable grapheme an
     try @import("properties.zig").check(128, documentCase);
 }
 
+test "generated pipe tables share column positions and row bounds after reflow" {
+    try @import("properties.zig").check(64, tableCase);
+}
+
+fn tableCase(random: std.Random) !void {
+    const delimiters = [_][]const u8{ "---", ":---", "---:", ":---:" };
+    const cells = [_][]const u8{ "", "x", "e\u{301}東京", "👩🏽‍💻", "שלום", "one two three four five", "unbreakablelongword", "`x\\|y`", "**bold**", "[link](url)", "a \\| b" };
+    const endings = [_][]const u8{ "\r", "\n", "\r\n" };
+    const columns = random.intRangeAtMost(usize, 1, 5);
+    const rows = random.intRangeAtMost(usize, 2, 6);
+    var input: std.ArrayList(u8) = .empty;
+    defer input.deinit(testing.allocator);
+    for (0..rows) |i| {
+        if (i > 0) try input.appendSlice(testing.allocator, endings[random.uintLessThan(usize, endings.len)]);
+        try input.append(testing.allocator, '|');
+        for (0..columns) |_| {
+            const choices: []const []const u8 = if (i == 1) &delimiters else &cells;
+            try input.appendSlice(testing.allocator, choices[random.uintLessThan(usize, choices.len)]);
+            try input.append(testing.allocator, '|');
+        }
+    }
+    try checkDocument(input.items, random.intRangeAtMost(c_int, 1, 700), (rows - 1) * columns);
+}
+
 fn documentCase(random: std.Random) !void {
     const prefixes = [_][]const u8{ "", "# ", "### ", "- ", "42) ", "> ", "> - ", "- > ", "    ", "```", "    ~~~", "---", "<div>" };
     const fragments = [_][]const u8{ "a", " ação ", "東京", "e\u{301}", "\u{308}", "🇧🇷", "👩🏽‍💻", "שלום", "عربي", "\x00", "\t", "\u{2028}" } ++
@@ -433,13 +647,16 @@ fn documentCase(random: std.Random) !void {
         if (i + 1 < count or random.boolean())
             try input.appendSlice(testing.allocator, endings[random.uintLessThan(usize, endings.len)]);
     }
-    const source = input.items;
+    const width = if (random.boolean()) random.intRangeAtMost(c_int, 0, 100) else random.intRangeAtMost(c_int, 101, 850);
+    try checkDocument(input.items, width, null);
+}
+
+fn checkDocument(source: []const u8, width: c_int, expected_cells: ?usize) !void {
     var editor = try Editor.init(testing.allocator, source);
     defer editor.deinit();
     try editor.select(source.len, 0);
     const context = try testContext();
     defer c.g_object_unref(context);
-    const width = if (random.boolean()) random.intRangeAtMost(c_int, 0, 100) else random.intRangeAtMost(c_int, 101, 850);
     var fresh: Reader = .{};
     defer fresh.deinit();
     var resized: Reader = .{};
@@ -454,11 +671,30 @@ fn documentCase(random: std.Random) !void {
     const blocks = fresh.document.?.blocks.items;
     const other = resized.document.?.blocks.items;
     try testing.expectEqual(blocks.len, other.len);
+    if (expected_cells) |n| try testing.expectEqual(n, blocks.len);
     var source_end: usize = 0;
     for (blocks, other, 0..) |block, copy, i| {
         try testing.expectEqual(block.kind, copy.kind);
         try testing.expectEqualStrings(block.text.items, copy.text.items);
-        const laid_out = c.pango_layout_get_text(fresh.page.?.blocks.items[i].text);
+        const boxes = fresh.page.?.blocks.items;
+        const box = boxes[i];
+        if (expected_cells != null) {
+            try testing.expect(block.kind == .cell);
+            const columns = block.kind.cell.columns;
+            if (i % columns > 0) {
+                try testing.expectEqual(boxes[i - 1].top, box.top);
+                try testing.expectEqual(boxes[i - 1].bottom, box.bottom);
+                try testing.expectEqual(boxes[i - 1].x + pixels(boxes[i - 1].cell_width), box.x);
+            }
+            if ((i + 1) % columns == 0) try testing.expectEqual(pixels(width), box.x + pixels(box.cell_width));
+            if (i >= columns) {
+                try testing.expectEqual(boxes[i - columns].x, box.x);
+                try testing.expect(boxes[i - columns].bottom <= box.top);
+            }
+            try testing.expectEqual(box.top, fresh.yAt(block.source));
+            try testing.expectEqual(box.x, resized.page.?.blocks.items[i].x);
+        }
+        const laid_out = c.pango_layout_get_text(box.text);
         try testing.expectEqualStrings(block.text.items, std.mem.span(laid_out));
         try testing.expectEqual(block.runs.items.len, copy.runs.items.len);
         var end: usize = 0;
