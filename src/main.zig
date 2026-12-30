@@ -139,6 +139,11 @@ fn execute(session: *Session, line: []const u8, out: *Io.Writer) !bool {
 
 const testing = std.testing;
 
+test {
+    _ = @import("Viewport.zig");
+    _ = @import("keys.zig");
+}
+
 test "one file per session; -- disambiguates a filename" {
     try testing.expectError(error.ExpectedOneFile, arguments(&.{ "a", "b" }));
     try testing.expectError(error.UnknownOption, arguments(&.{"--other"}));
