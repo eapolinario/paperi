@@ -34,5 +34,8 @@ pub fn build(b: *std.Build) void {
     b.step("run", "Run Paperi").dependOn(&run.step);
 
     const tests = b.addTest(.{ .root_module = app });
-    b.step("test", "Test the editor without a display").dependOn(&b.addRunArtifact(tests).step);
+    const run_tests = b.addRunArtifact(tests);
+    // Zig's run cache omits --seed; generated cases must run even on a cache hit.
+    run_tests.has_side_effects = true;
+    b.step("test", "Test the editor without a display").dependOn(&run_tests.step);
 }
