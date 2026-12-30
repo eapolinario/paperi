@@ -146,6 +146,18 @@ test "one file per session; -- disambiguates a filename" {
     try testing.expectEqualStrings("LICENSE", (try arguments(&.{"LICENSE"})).open);
 }
 
+test "escaped filenames are opaque and never consume extra arguments" {
+    try @import("properties.zig").check(128, pathCase);
+}
+
+fn pathCase(random: std.Random) !void {
+    var name: [32:0]u8 = undefined;
+    for (&name) |*byte| byte.* = random.intRangeAtMost(u8, 1, 255);
+    if (random.boolean()) name[0] = '-';
+    try testing.expectEqualStrings(&name, (try arguments(&.{ "--", &name })).open);
+    try testing.expectError(error.ExpectedOneFile, arguments(&.{ "--", &name, "extra" }));
+}
+
 test "scripts fail closed and save only when asked" {
     const io = testing.io;
     var tmp = testing.tmpDir(.{});
