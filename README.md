@@ -2,46 +2,37 @@
 
 > What you write should outlive your editor.
 
-Paperi is a single-file text editor for Linux, built from first principles in
-Zig. Open one existing UTF-8 file, edit its contents, and save to the same
-path. No workspace, file tree, or format conversion.
-
-**Status: headless prototype.** The editing engine works without a display
-or a parser. The current executable is a small command driver for trying it
-out. The desktop view, optional CommonMark preview, and Org-mode support are
-still ahead. A Markdown file is plain text for now.
+Paperi is a single-file Markdown reader and editor for Linux, written in Zig.
+Open one existing UTF-8 file in **View**. Read it in a centered column on black.
+Choose **Edit** to work on the original Markdown in the same window.
 
 ## Try it
 
-From a checkout on Linux with Nix flakes enabled, create a scratch file:
+On a Linux desktop with Nix flakes enabled, try a scratch file from a checkout:
 
 ```sh
 note=$(mktemp)
-printf '*xe paperi* — minha cartinha\n' > "$note"
+printf '# Carta\n\n*xe paperi* — minha cartinha\n' > "$note"
 nix run . -- "$note"
 ```
 
-Enter these commands one per line:
+With the installed binary, run `paperi FILE` or `paperi -- -name.md` for a
+filename starting with `-`. The desktop replaces the prototype command driver.
+Paperi no longer reads commands from stdin.
 
-```text
-find cartinha
-insert carta
-undo
-redo
-print
-save
-quit
-```
+| Action | Shortcut |
+| --- | --- |
+| Switch between View and Edit | `Ctrl+E` |
+| Scroll in View | Arrow keys, `Space`, `Shift+Space`, `Page Up` / `Page Down` |
+| Move and select in Edit | Arrows, `Home` / `End`, hold `Shift` to extend, or drag |
+| Select all, copy, cut, paste in Edit | `Ctrl+A`, `Ctrl+C`, `Ctrl+X`, `Ctrl+V` |
+| Undo or redo in Edit | `Ctrl+Z`, `Ctrl+Shift+Z` or `Ctrl+Y` |
+| Save to the original file | `Ctrl+S` |
+| Close | `Ctrl+W` or `Ctrl+Q` |
 
-`find` selects the next literal match, wrapping once. `insert` replaces
-the selection or inserts at the caret. The prompt shows the selection's
-UTF-8 byte offsets; a leading `*` means unsaved edits. Use `left`, `right`,
-`backspace`, and `delete` to move or delete by grapheme cluster. `newline`
-uses the surrounding line ending. Type `help` for the full list.
-
-Only `save` writes to disk. Use `discard` to abandon unsaved changes.
-Piped commands stop on the first error; EOF with unsaved edits exits
-unsuccessfully without an implicit save.
+Switching to View renders your current edits without saving. A leading `*` in
+the title means you have unsaved changes. Closing then offers **Save**,
+**Discard**, or **Cancel**. If saving fails, your edits stay open.
 
 This prototype requires a regular file, not a symlink or a hard-linked file.
 It checks for external changes and saves by atomic replacement in the same
@@ -57,18 +48,35 @@ zig version          # 0.17.1 with the current lockfile
 just                 # list recipes
 just build
 just test
+zig build test --seed=1845  # replay the Nix check's generated cases
 just run --help
 just fmt
 just lint
 ```
 
-Without Nix, install Zig **0.17.x**, pkg-config, and the development files
-for [utf8proc](https://github.com/JuliaStrings/utf8proc). Run `zig build` and
+Without Nix, install Zig **0.17.x**, pkg-config, and development files for
+GTK 4.12 or newer, Pango/Cairo, [cmark](https://github.com/commonmark/cmark)
+and [utf8proc](https://github.com/JuliaStrings/utf8proc). Run `zig build` and
 `zig build test`. The binary is `zig-out/bin/paperi`.
 
 The flake targets `x86_64-linux` and `aarch64-linux`. `nix build` produces
-`result/bin/paperi`. `nix flake check` builds the native package, runs the
-Zig tests, and exercises an edit/save round trip with the installed binary.
+`result/bin/paperi`. `nix flake check` also drives the installed GTK window
+through a read/edit/save round trip on an isolated Xvfb display.
+
+## Testing
+
+Prefer properties over isolated examples. `just test` runs without a display
+and explores a fresh seed each time. Nix uses a fixed seed for repeatable CI.
+The [deterministic simulation](src/controller_simulation.zig) drives the real
+controller and editor against an in-memory file. It checks text, selection,
+history, dirty state and disk contents against an independent snapshot model
+after each generated action, including external changes and failed saves.
+Real filesystem tests cover atomic replacement separately.
+
+On failure, use the printed `zig build test --seed=N` command with the same
+checkout and toolchain. Each generated case has its own random stream. A
+simulation failure also prints the event sequence up to the failing step.
+Reduce that sequence to a regression test before fixing the bug.
 
 ## Design
 
@@ -78,12 +86,17 @@ Zig tests, and exercises an edit/save round trip with the installed binary.
 - [Editor](src/Editor.zig) handles selections, search, and reversible edits.
   [Grapheme navigation](src/grapheme.zig) uses utf8proc through Zig bindings.
 - [Session](src/Session.zig) binds the editor to a single
-  [file](src/DocumentFile.zig). The command driver is separate from editing
-  and persistence.
+  [file](src/DocumentFile.zig). [Controller](src/Controller.zig) owns mode,
+  editing and close decisions independently of GTK.
+- [Desktop](src/Desktop.zig) connects GTK input to the controller and switches
+  between [Reader](src/Reader.zig) and [Source](src/Source.zig). Both use
+  Pango and Cairo for text layout and drawing. Wrapping never inserts line
+  breaks into the file.
 
-The next step is a custom desktop editing surface with library-backed text
-shaping and drawing. Markdown will target [CommonMark](https://spec.commonmark.org/0.31.2/)
-without GitHub extensions. Org-mode follows as a separate format.
+View uses [CommonMark](https://spec.commonmark.org/0.31.2/) without GitHub
+extensions. Links and HTML are inert. Images are represented by their
+descriptions, without fetching resources. Saving always writes the editor's
+UTF-8 bytes directly, preserving untouched line endings and Markdown syntax.
 
 ## The name
 
