@@ -7,12 +7,24 @@ comptime {
 }
 
 pub fn build(b: *std.Build) void {
+    const target = b.standardTargetOptions(.{});
+    const optimize = b.standardOptimizeOption(.{});
+    const native = b.addTranslateC(.{
+        .root_source_file = b.path("src/native.h"),
+        .target = target,
+        .optimize = optimize,
+    });
+    // GTK's transitive pkg-config flags can include CPU options unknown to Zig.
+    for ([_][]const u8{ "gtk4", "pangocairo", "libcmark" }) |lib|
+        native.linkSystemLibrary(lib, .{ .use_pkg_config = .yes });
+
     const app = b.createModule(.{
         .root_source_file = b.path("src/main.zig"),
-        .target = b.standardTargetOptions(.{}),
-        .optimize = b.standardOptimizeOption(.{}),
+        .target = target,
+        .optimize = optimize,
         .link_libc = true,
     });
+    app.addImport("native", native.createModule());
     app.linkSystemLibrary("libutf8proc", .{ .use_pkg_config = .force });
 
     const exe = b.addExecutable(.{ .name = "paperi", .root_module = app });

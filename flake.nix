@@ -18,21 +18,24 @@
               fileset = pkgs.lib.fileset.unions [ ./build.zig ./build.zig.zon ./src ];
             };
 
-            nativeBuildInputs = [ pkgs.zig_0_17 pkgs.pkg-config ];
-            buildInputs = [ pkgs.utf8proc ];
+            nativeBuildInputs = [ pkgs.zig_0_17 pkgs.pkg-config pkgs.wrapGAppsHook4 ];
+            buildInputs = [ pkgs.utf8proc pkgs.gtk4 pkgs.pango pkgs.cairo pkgs.cmark ];
 
             # The Zig setup hook sets the global cache and runs build, test and install.
             postConfigure = ''
               export ZIG_LOCAL_CACHE_DIR="$NIX_BUILD_TOP/.zig-local-cache"
             '';
             doCheck = true;
+            preCheck = ''
+              export FONTCONFIG_FILE=${pkgs.makeFontsConf { fontDirectories = [ pkgs.dejavu_fonts ]; }}
+            '';
 
             doInstallCheck = true;
             installCheckPhase = ''
               runHook preInstallCheck
-              printf 'minha cartinha\r\n' > note
-              printf 'find cartinha\ninsert carta\nundo\nredo\nsave\nquit\n' | "$out/bin/paperi" note
-              printf 'minha carta\r\n' | cmp - note
+              "$out/bin/paperi" --version
+              "$out/bin/paperi" --help
+              if "$out/bin/paperi" first.md second.md; then exit 1; fi
               runHook postInstallCheck
             '';
             meta.mainProgram = "paperi";
