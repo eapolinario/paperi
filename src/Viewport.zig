@@ -9,6 +9,7 @@ left: f64 = 0,
 height: f64 = 1,
 scroll: f64 = 0,
 limit: f64 = 0,
+return_scroll: ?f64 = null,
 
 pub fn resize(self: *Viewport, width: c_int, height: c_int) void {
     const gutter = @min(32, @divTrunc(width, 12));
@@ -17,13 +18,21 @@ pub fn resize(self: *Viewport, width: c_int, height: c_int) void {
     self.height = @floatFromInt(@max(1, height));
 }
 
-pub fn fit(self: *Viewport, content_height: f64) void {
+pub const Change = enum { reflow, toggle };
+
+pub fn fit(self: *Viewport, content_height: f64, shift: f64, change: Change) void {
+    const before = self.scroll;
+    const restore = if (change == .toggle) self.return_scroll else null;
     self.limit = @max(0, content_height + 2 * padding - self.height);
-    self.scrollTo(self.scroll);
+    self.scrollTo(restore orelse before + shift);
+    // An anchor can be lost when the shorter representation fits on screen.
+    self.return_scroll = if (change == .toggle) before else null;
 }
 
 pub fn scrollTo(self: *Viewport, position: f64) void {
-    self.scroll = std.math.clamp(position, 0, self.limit);
+    const next = std.math.clamp(position, 0, self.limit);
+    if (next != self.scroll) self.return_scroll = null;
+    self.scroll = next;
 }
 
 /// Document coordinate at the top of the window, including the leading gutter.
@@ -52,15 +61,36 @@ fn viewportCase(random: std.Random) !void {
         try expect(view.width > 0 and view.width <= width and view.width <= max_width);
         try expect(view.left >= 0 and 2 * view.left + @as(f64, @floatFromInt(view.width)) <= @as(f64, @floatFromInt(width)));
         const extent: f64 = @floatFromInt(random.uintLessThan(u32, 8000));
-        view.fit(extent);
+        view.fit(extent, 0, .reflow);
         try expect(view.scroll >= 0 and view.scroll <= view.limit);
         view.scrollTo(random.float(f64) * 20000 - 5000);
         const line: f64 = @floatFromInt(random.intRangeAtMost(u8, 1, 50));
         const y = random.float(f64) * extent;
-        view.fit(extent + line);
+        view.fit(extent + line, 0, .reflow);
         view.reveal(y, line);
         try expect(view.scroll >= 0 and view.scroll <= view.limit);
         try expect(view.top() <= y + 0.0001);
         try expect(view.top() + view.height + 0.0001 >= y + @min(line, view.height));
     }
+}
+
+test "toggling twice restores the passage even if one mode cannot scroll" {
+    try @import("properties.zig").check(128, toggleCase);
+}
+
+fn toggleCase(random: std.Random) !void {
+    var view: Viewport = .{};
+    view.resize(820, 600);
+    const height = 900 + random.float(f64) * 5000;
+    view.fit(height, 0, .reflow);
+    view.scrollTo(random.float(f64) * view.limit);
+    const start = view.scroll;
+    view.fit(random.float(f64) * 500, -start, .toggle);
+    view.fit(height, 0, .toggle);
+    try std.testing.expectEqual(start, view.scroll);
+
+    view.fit(height, 0, .toggle);
+    view.scrollTo(100);
+    view.fit(height, 30, .toggle);
+    try std.testing.expectEqual(130, view.scroll);
 }
