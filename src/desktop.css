@@ -1,0 +1,35 @@
+window.paperi,
+window.paperi headerbar {
+  background: #000;
+  color: #e8e4db;
+  border: none;
+  box-shadow: none;
+}
+
+window.paperi headerbar {
+  min-height: 48px;
+  padding: 2px 12px;
+}
+
+window.paperi headerbar .title {
+  color: #aaa69f;
+  font-weight: 500;
+}
+
+window.paperi button.mode {
+  background: #161614;
+  color: #e8e4db;
+  border: 1px solid #343430;
+  border-radius: 8px;
+  box-shadow: none;
+  min-width: 44px;
+  min-height: 26px;
+  padding: 1px 9px;
+  font-weight: 500;
+}
+
+window.paperi button.mode:hover,
+window.paperi button.mode:focus-visible {
+  background: #272621;
+  border-color: #777264;
+}
