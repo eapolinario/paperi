@@ -11,9 +11,18 @@ window.paperi headerbar {
   padding: 2px 12px;
 }
 
-window.paperi headerbar .title {
+window.paperi headerbar .title,
+window.paperi headerbar windowcontrols button {
   color: #aaa69f;
+}
+
+window.paperi headerbar .title {
   font-weight: 500;
+}
+
+window.paperi headerbar windowcontrols button:hover {
+  background: #272621;
+  color: #e8e4db;
 }
 
 window.paperi button.mode {
