@@ -318,6 +318,40 @@ fn testContext() !*c.PangoContext {
     return c.pango_font_map_create_context(c.pango_cairo_font_map_get_default()) orelse error.OutOfMemory;
 }
 
+test "README shortcuts render as separate rows without pipe or delimiter syntax" {
+    const source =
+        \\| Action | Shortcut |
+        \\| --- | --- |
+        \\| Switch between View and Edit | `Ctrl+E` |
+        \\| Scroll in View | Arrow keys, `Space`, `Shift+Space`, `Page Up` / `Page Down` |
+        \\| Move and select in Edit | Arrows, `Home` / `End`, hold `Shift` to extend, or drag |
+        \\| Select all, copy, cut, paste in Edit | `Ctrl+A`, `Ctrl+C`, `Ctrl+X`, `Ctrl+V` |
+        \\| Undo or redo in Edit | `Ctrl+Z`, `Ctrl+Shift+Z` or `Ctrl+Y` |
+        \\| Save to the original file | `Ctrl+S` |
+        \\| Close | `Ctrl+W` or `Ctrl+Q` |
+    ;
+    const context = try testContext();
+    defer c.g_object_unref(context);
+    var editor = try Editor.init(testing.allocator, source);
+    defer editor.deinit();
+    var view: Reader = .{};
+    defer view.deinit();
+    try view.update(testing.allocator, context, &editor, 720);
+    for (view.document.?.blocks.items) |block| {
+        try testing.expectEqual(null, std.mem.findScalar(u8, block.text.items, '|'));
+        try testing.expectEqual(null, std.mem.find(u8, block.text.items, "---"));
+    }
+    var previous = view.yAt(0);
+    for (2..editor.buffer.lineCount()) |i| {
+        const start = editor.buffer.lineStart(i).?;
+        const y = view.yAt(start);
+        try testing.expect(y > previous);
+        try testing.expectEqual(start, view.anchorAt(y));
+        previous = y;
+    }
+    try testing.expectEqualStrings(source, editor.bytes());
+}
+
 test "scrolling reuses layouts, resizing reflows long words and undo refreshes text" {
     const context = try testContext();
     defer c.g_object_unref(context);
