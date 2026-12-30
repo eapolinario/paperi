@@ -185,7 +185,7 @@ fn scrollTo(self: *Desktop, position: f64) void {
 }
 
 fn scrolled(scroll: *c.GtkEventControllerScroll, _: f64, dy: f64, self: *Desktop) callconv(.c) c.gboolean {
-    const unit: f64 = if (c.gtk_event_controller_scroll_get_unit(scroll) == c.GDK_SCROLL_UNIT_WHEEL) 64 else 1;
+    const unit: f64 = if (c.gtk_event_controller_scroll_get_unit(scroll) == c.GDK_SCROLL_UNIT_WHEEL) 64 else 1.5;
     self.scrollTo(self.viewport.scroll + dy * unit);
     return 1;
 }
