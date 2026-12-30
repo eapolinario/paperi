@@ -13,7 +13,10 @@
           default = pkgs.stdenv.mkDerivation {
             pname = "paperi";
             version = "0.1.0-dev";
-            src = self;
+            src = pkgs.lib.fileset.toSource {
+              root = ./.;
+              fileset = pkgs.lib.fileset.unions [ ./build.zig ./build.zig.zon ./src ];
+            };
 
             nativeBuildInputs = [ pkgs.zig_0_17 pkgs.pkg-config ];
             buildInputs = [ pkgs.utf8proc ];
@@ -23,6 +26,15 @@
               export ZIG_LOCAL_CACHE_DIR="$NIX_BUILD_TOP/.zig-local-cache"
             '';
             doCheck = true;
+
+            doInstallCheck = true;
+            installCheckPhase = ''
+              runHook preInstallCheck
+              printf 'minha cartinha\r\n' > note
+              printf 'find cartinha\ninsert carta\nundo\nredo\nsave\nquit\n' | "$out/bin/paperi" note
+              printf 'minha carta\r\n' | cmp - note
+              runHook postInstallCheck
+            '';
             meta.mainProgram = "paperi";
           };
         });
